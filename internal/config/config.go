@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -61,38 +62,78 @@ func LoadConfig(configFile string) (*Config, error) {
 	viper.SetDefault("retry_attempts", 5)
 	viper.SetDefault("bookmark_delay", "100ms")
 	viper.SetDefault("http.timeout", "30s")
-	viper.SetDefault("http.user_agent", "Mozilla/5.0 (compatible; linkding-to-opml/1.0)")
+	viper.SetDefault("http.user_agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 	viper.SetDefault("http.max_redirects", 3)
 	viper.SetDefault("linkding.timeout", "30s")
+	viper.SetDefault("linkding.url", "")
+	viper.SetDefault("linkding.token", "")
+	viper.SetDefault("tags", []string{})
 	viper.SetDefault("save_failed_html", false)
 	viper.SetDefault("debug_output_dir", "./debug")
 	viper.SetDefault("verify_after_creation", true)
 
-	// Set config file
+	// Set config file only if explicitly given or an explicit .yaml/.yml exists
+	// (avoids Viper accidentally reading an extensionless binary named linkding-to-opml).
 	if configFile != "" {
 		viper.SetConfigFile(configFile)
 	} else {
-		viper.SetConfigName("linkding-to-opml")
-		viper.SetConfigType("yaml")
-		viper.AddConfigPath(".")
-	}
-
-	// Read config file if it exists
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			logrus.Debug("No config file found, using defaults and command-line flags")
-		} else {
-			return nil, fmt.Errorf("error reading config file: %w", err)
+		for _, candidate := range []string{"linkding-to-opml.yaml", "linkding-to-opml.yml"} {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				viper.SetConfigFile(candidate)
+				break
+			}
 		}
 	}
 
-	// Bind environment variables with prefix
+	// Read config file if configured/present
+	if viper.ConfigFileUsed() != "" {
+		if err := viper.ReadInConfig(); err != nil {
+			return nil, fmt.Errorf("error reading config file: %w", err)
+		}
+	} else {
+		logrus.Debug("No config file found, using defaults, env vars, and command-line flags")
+	}
+
+	// Bind environment variables with prefix, mapping dots to underscores
 	viper.SetEnvPrefix("LINKDING_TO_OPML")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
 	var config Config
 	if err := viper.Unmarshal(&config); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
+	}
+
+	// Standard shared Linkding env var fallbacks
+	if config.Linkding.URL == "" {
+		if v := strings.TrimSpace(os.Getenv("LINKDING_URL_INTERNAL")); v != "" {
+			config.Linkding.URL = v
+		} else if v := strings.TrimSpace(os.Getenv("LINKDING_URL")); v != "" {
+			config.Linkding.URL = v
+		}
+	}
+	if config.Linkding.Token == "" {
+		if v := strings.TrimSpace(os.Getenv("LINKDING_TOKEN")); v != "" {
+			config.Linkding.Token = v
+		}
+	}
+	// Normalize comma-separated LINKDING_TO_OPML_TAGS if Viper passed a single CSV item
+	if len(config.Tags) == 1 && strings.Contains(config.Tags[0], ",") {
+		var split []string
+		for _, part := range strings.Split(config.Tags[0], ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				split = append(split, s)
+			}
+		}
+		config.Tags = split
+	} else if len(config.Tags) == 0 {
+		if raw := strings.TrimSpace(os.Getenv("LINKDING_TO_OPML_TAGS")); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if s := strings.TrimSpace(part); s != "" {
+					config.Tags = append(config.Tags, s)
+				}
+			}
+		}
 	}
 
 	return &config, nil

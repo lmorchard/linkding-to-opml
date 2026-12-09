@@ -96,7 +96,7 @@ cache:
 # Optional: HTTP client settings
 http:
   timeout: "30s"
-  user_agent: "Mozilla/5.0 (compatible; linkding-to-opml/1.0)"
+  user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
   max_redirects: 3
 
 # Optional: Processing settings
@@ -188,6 +188,23 @@ All configuration options can be overridden with command-line flags:
 ```bash
 ./linkding-to-opml tohtml --verbose feeds.opml bookmarks.html
 ```
+
+## Container Usage (One-Shot)
+
+The container image runs `export` once by default using environment variables (no YAML file required), storing cache state under `/data` and writing `/out/feeds.opml`:
+
+```bash
+docker build -t linkding-to-opml .
+docker run --rm \
+  -e LINKDING_URL=http://linkding:9090 \
+  -e LINKDING_TOKEN=... \
+  -e LINKDING_TO_OPML_TAGS=feeds:subscriptions \
+  -v /path/to/data:/data \
+  -v /path/to/out:/out \
+  linkding-to-opml
+```
+
+For standalone scheduled use outside an orchestrator, drive the one-shot container from host cron (e.g. `55 * * * * docker run --rm ... linkding-to-opml`).
 
 ## License
 
