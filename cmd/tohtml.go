@@ -128,6 +128,7 @@ func runToHTML(cmd *cobra.Command, args []string) error {
 		Tags:          tags,
 		DryRun:        dryRun,
 		RetryAttempts: retryAttempts,
+		UserAgent:     cfg.HTTP.UserAgent,
 	}
 
 	logrus.WithFields(logrus.Fields{

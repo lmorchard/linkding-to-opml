@@ -26,7 +26,7 @@ http:
   timeout: "30s"
   
   # User-Agent string (optional, default shown below)
-  user_agent: "Mozilla/5.0 (compatible; linkding-to-opml/1.0)"
+  user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
   
   # Maximum number of redirects to follow (optional, default: 3)
   max_redirects: 3

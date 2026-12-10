@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"strings"
 	"time"
@@ -54,14 +55,70 @@ func NewHTTPClient(config HTTPConfig) *HTTPClient {
 	}
 }
 
-// FetchPage fetches a web page and returns its content as a string
+// Retry policy for transient upstream failures. Some feed hosts — YouTube's
+// feeds/videos.xml being the motivating case — return 503 under burst load and
+// 200 moments later, so a single attempt silently drops otherwise-valid feeds.
+const (
+	maxFetchAttempts = 5
+	baseBackoff      = 500 * time.Millisecond
+	maxBackoff       = 8 * time.Second
+)
+
+// isRetryableStatus reports whether an HTTP status is worth another attempt.
+func isRetryableStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests, // 429
+		http.StatusInternalServerError, // 500
+		http.StatusBadGateway,          // 502
+		http.StatusServiceUnavailable,  // 503
+		http.StatusGatewayTimeout:      // 504
+		return true
+	default:
+		return false
+	}
+}
+
+// FetchPage fetches a web page and returns its content as a string, retrying
+// transient failures (429/5xx) with exponential backoff and jitter.
 func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxFetchAttempts; attempt++ {
+		body, retryable, err := h.fetchPageOnce(url, userAgent)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+		if !retryable || attempt == maxFetchAttempts {
+			break
+		}
+
+		backoff := baseBackoff << (attempt - 1) // 0.5s, 1s, 2s, 4s, 8s
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+		// Add up to 50% jitter to avoid a thundering herd across workers.
+		jitter := time.Duration(float64(backoff) * 0.5 * rand.Float64())
+		sleep := backoff + jitter
+		logrus.WithFields(logrus.Fields{
+			"url":     url,
+			"attempt": attempt,
+			"error":   err,
+			"backoff": sleep,
+		}).Debug("Retrying fetch after transient failure")
+		time.Sleep(sleep)
+	}
+	return "", lastErr
+}
+
+// fetchPageOnce performs a single fetch attempt. The bool return reports
+// whether the failure was transient and worth retrying.
+func (h *HTTPClient) fetchPageOnce(url, userAgent string) (string, bool, error) {
 	logrus.WithField("url", url).Debug("Fetching web page")
 
 	// Create request
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create HTTP request: %w", err)
+		return "", false, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
 
 	// Set User-Agent header
@@ -81,7 +138,8 @@ func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
 			"url":   url,
 			"error": err,
 		}).Debug("HTTP request failed")
-		return "", fmt.Errorf("HTTP request failed: %w", err)
+		// Network-level errors are treated as transient.
+		return "", true, fmt.Errorf("HTTP request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -92,7 +150,8 @@ func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
 			"status_code": resp.StatusCode,
 			"status":      resp.Status,
 		}).Debug("HTTP request returned non-200 status")
-		return "", fmt.Errorf("HTTP request failed with status %d: %s", resp.StatusCode, resp.Status)
+		return "", isRetryableStatus(resp.StatusCode),
+			fmt.Errorf("HTTP request failed with status %d: %s", resp.StatusCode, resp.Status)
 	}
 
 	// Handle compressed content
@@ -102,7 +161,7 @@ func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
 	if strings.Contains(contentEncoding, "gzip") {
 		gzipReader, err := gzip.NewReader(resp.Body)
 		if err != nil {
-			return "", fmt.Errorf("failed to create gzip reader: %w", err)
+			return "", false, fmt.Errorf("failed to create gzip reader: %w", err)
 		}
 		defer gzipReader.Close()
 		reader = gzipReader
@@ -113,7 +172,7 @@ func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
 	// Read response body
 	body, err := io.ReadAll(reader)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		return "", true, fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	logrus.WithFields(logrus.Fields{
@@ -125,7 +184,7 @@ func (h *HTTPClient) FetchPage(url, userAgent string) (string, error) {
 		"was_compressed":   strings.Contains(contentEncoding, "gzip"),
 	}).Debug("Successfully fetched web page")
 
-	return string(body), nil
+	return string(body), false, nil
 }
 
 // IsRetryableError determines if an HTTP error is worth retrying

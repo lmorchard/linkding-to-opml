@@ -10,7 +10,7 @@ import (
 )
 
 // DiscoverBookmarkURL implements the three-tier fallback system for discovering bookmark URLs
-func DiscoverBookmarkURL(item *ImportItem, httpClient *feeds.HTTPClient) error {
+func DiscoverBookmarkURL(item *ImportItem, httpClient *feeds.HTTPClient, userAgent string) error {
 	logrus.WithFields(logrus.Fields{
 		"title":    item.Title,
 		"xml_url":  item.XMLURL,
@@ -35,7 +35,7 @@ func DiscoverBookmarkURL(item *ImportItem, httpClient *feeds.HTTPClient) error {
 			"xml_url": item.XMLURL,
 		}).Debug("Fetching feed to discover website link")
 
-		feed, err := feeds.FetchFeed(item.XMLURL, httpClient)
+		feed, err := feeds.FetchFeed(item.XMLURL, httpClient, userAgent)
 		if err != nil {
 			logrus.WithFields(logrus.Fields{
 				"title":   item.Title,

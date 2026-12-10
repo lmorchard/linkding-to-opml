@@ -70,13 +70,17 @@ type RDFChannel struct {
 	Description string   `xml:"description"`
 }
 
-// FetchFeed fetches and parses a feed from the given URL
-func FetchFeed(feedURL string, httpClient *HTTPClient) (*Feed, error) {
+// FetchFeed fetches and parses a feed from the given URL.
+//
+// userAgent is the caller's configured User-Agent. It matters: some hosts
+// (notably YouTube's feeds/videos.xml) return 503 to bot-like agents and 200
+// to browser-like ones, so a hardcoded default here silently loses feeds.
+func FetchFeed(feedURL string, httpClient *HTTPClient, userAgent string) (*Feed, error) {
 	logrus.WithField("feed_url", feedURL).Debug("Fetching feed")
 
-	// Use the existing HTTP client to fetch the feed content
-	// We'll use a default user agent for feed fetching
-	userAgent := "linkding-to-opml/1.0 (Feed Fetcher)"
+	if userAgent == "" {
+		userAgent = "linkding-to-opml/1.0 (Feed Fetcher)"
+	}
 	content, err := httpClient.FetchPage(feedURL, userAgent)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch feed: %w", err)

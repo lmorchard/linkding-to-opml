@@ -16,6 +16,7 @@ type ProcessOptions struct {
 	Tags          []string // Tags to apply to all bookmarks
 	DryRun        bool     // If true, don't actually generate bookmarks
 	RetryAttempts int      // Number of retry attempts for failed URL discovery
+	UserAgent     string   // User-Agent for feed fetches (empty = package default)
 }
 
 // ConvertToBookmark converts an ImportItem to a Netscape bookmark
@@ -67,7 +68,7 @@ func ProcessItems(items []*ImportItem, httpClient *feeds.HTTPClient, options Pro
 				}).Debug("Processing item in worker")
 
 				err := retryOperation(func() error {
-					return DiscoverBookmarkURL(item, httpClient)
+					return DiscoverBookmarkURL(item, httpClient, options.UserAgent)
 				}, options.RetryAttempts, "URL discovery", item)
 
 				if err != nil {
