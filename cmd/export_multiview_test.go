@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +146,170 @@ func multiViewConfig(linkdingURL, viewsPath, cachePath string) *config.Config {
 	cfg.ViewsFile = viewsPath
 	cfg.Quiet = true
 	return cfg
+}
+
+// countingSite wraps startFakeSite with a count of page fetches, so a test can
+// tell a cache hit from a re-discovery. The discovery pass fetches the page,
+// not the feed, when it looks for a rel=alternate link.
+type countingSite struct {
+	*httptest.Server
+	hits *int32
+}
+
+func startCountingSite(t *testing.T, sites map[string]string) *countingSite {
+	t.Helper()
+
+	var hits int32
+	mux := http.NewServeMux()
+	for path, feedTitle := range sites {
+		page, feed := path, path+"feed.xml"
+		title := feedTitle
+
+		mux.HandleFunc(feed, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/rss+xml")
+			fmt.Fprintf(w,
+				`<?xml version="1.0"?><rss version="2.0"><channel>`+
+					`<title>%s</title><link>http://example.invalid/</link>`+
+					`<description>d</description></channel></rss>`, title)
+		})
+
+		html := fmt.Sprintf(
+			`<html><head><link rel="alternate" type="application/rss+xml" href="%s"></head>`+
+				`<body>%s</body></html>`, feed, title)
+
+		mux.HandleFunc(page, func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, html)
+		})
+	}
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return &countingSite{Server: srv, hits: &hits}
+}
+
+func (s *countingSite) count() int32 { return atomic.LoadInt32(s.hits) }
+
+// sharedOnlyViewsYAML builds a one-view shared-only views file, the blogroll shape.
+func sharedOnlyViewsYAML(dir string) string {
+	return fmt.Sprintf(`
+views:
+  - output: %s/blogroll.opml
+    title: Blogroll
+    tags: [feeds:subscriptions, blogroll]
+    shared_only: true
+`, dir)
+}
+
+// TestSharedOnlyViewReusesWarmCache is the regression test for the piggyback
+// Les asked for: the blogroll view must ride the discovery already done for
+// feedspool's subscriptions rather than re-fetching every URL every run.
+//
+// The bypass this pins was `NeedsFreshDiscovery()` -> maxAge = 0 for the whole
+// run whenever any view is shared-only, which forced a full re-discovery on
+// every tick. The sharing gate that actually protects the published view lives
+// in View.Select/matchesBookmark and reads the freshly-fetched bookmark, so a
+// warm cache cannot leak an unshared bookmark's discovery into a published
+// view (see TestSharedOnlyViewDoesNotLeakUnsharedFromWarmCache). This test
+// therefore asserts the cache IS used: after one warming run, a second run with
+// a genuinely fresh entry must not re-fetch the site.
+func TestSharedOnlyViewReusesWarmCache(t *testing.T) {
+	site := startCountingSite(t, map[string]string{"/site-blog/": "Blog Feed"})
+	ld := startFakeLinkding(t, []fakeBookmark{{
+		ID: 1, URL: site.URL + "/site-blog/", Title: "A Blog",
+		TagNames: []string{"feeds:subscriptions", "blogroll"}, Shared: true,
+	}})
+
+	dir := t.TempDir()
+	viewsPath := filepath.Join(dir, "views.yaml")
+	if err := os.WriteFile(viewsPath, []byte(sharedOnlyViewsYAML(dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(dir, "cache.gob")
+
+	// First run discovers and populates the cache.
+	cfg := multiViewConfig(ld.URL, viewsPath, cachePath)
+	if err := runMultiViewExport(cfg); err != nil {
+		t.Fatalf("warming run failed: %v", err)
+	}
+	afterFirst := site.count()
+	if afterFirst == 0 {
+		t.Fatal("first run fetched nothing, so the cache was never populated")
+	}
+
+	// Second run must hit the cache and not re-fetch.
+	if err := runMultiViewExport(multiViewConfig(ld.URL, viewsPath, cachePath)); err != nil {
+		t.Fatalf("second run failed: %v", err)
+	}
+	if afterSecond := site.count(); afterSecond != afterFirst {
+		t.Errorf("second run re-discovered %d URL(s) (page fetches %d -> %d); "+
+			"a shared-only view forced fresh discovery even though the cache was warm",
+			afterSecond-afterFirst, afterFirst, afterSecond)
+	}
+}
+
+// TestSharedOnlyViewDoesNotLeakUnsharedFromWarmCache is the safety counterpart
+// and the reason the bypass can be removed at all.
+//
+// The discovery cache stores a feed URL and title keyed by bookmark URL and
+// knows nothing about sharing. The gate that keeps unshared bookmarks out of a
+// published view is View.Select, which consults the *freshly fetched* bookmark
+// rather than the cache. If that ever stops holding, this fails: the unshared
+// bookmark below has a warm cached discovery, and its feed title must not
+// appear in the shared-only OPML.
+func TestSharedOnlyViewDoesNotLeakUnsharedFromWarmCache(t *testing.T) {
+	site := startCountingSite(t, map[string]string{
+		"/shared-blog/":  "Shared Feed",
+		"/private-blog/": "Private Feed",
+	})
+	ld := startFakeLinkding(t, []fakeBookmark{
+		{
+			ID: 1, URL: site.URL + "/shared-blog/", Title: "Shared",
+			TagNames: []string{"feeds:subscriptions", "blogroll"}, Shared: true,
+		},
+		{
+			ID: 2, URL: site.URL + "/private-blog/", Title: "Private",
+			TagNames: []string{"feeds:subscriptions", "blogroll"}, Shared: false,
+		},
+	})
+
+	dir := t.TempDir()
+	viewsPath := filepath.Join(dir, "views.yaml")
+	if err := os.WriteFile(viewsPath, []byte(sharedOnlyViewsYAML(dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(dir, "cache.gob")
+
+	// An UNGATED warming run, so the unshared bookmark's discovery lands in the
+	// cache. This is the scenario the bypass was written to defend against.
+	ungated := sharedOnlyViewsYAML(dir)
+	ungated = strings.Replace(ungated, "shared_only: true", "shared_only: false", 1)
+	ungatedPath := filepath.Join(dir, "ungated.yaml")
+	if err := os.WriteFile(ungatedPath, []byte(ungated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMultiViewExport(multiViewConfig(ld.URL, ungatedPath, cachePath)); err != nil {
+		t.Fatalf("warming run failed: %v", err)
+	}
+
+	// Now the shared-only run, with the unshared bookmark's discovery cached.
+	if err := runMultiViewExport(multiViewConfig(ld.URL, viewsPath, cachePath)); err != nil {
+		t.Fatalf("shared-only run failed: %v", err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(dir, "blogroll.opml"))
+	if err != nil {
+		t.Fatalf("shared-only view was not written: %v", err)
+	}
+	out := string(content)
+	if !strings.Contains(out, "Shared Feed") {
+		t.Errorf("shared-only view is missing its shared feed:\n%s", out)
+	}
+	if strings.Contains(out, "Private Feed") {
+		t.Errorf("shared-only view published an UNSHARED bookmark from a warm cache — "+
+			"the sharing gate must read the fetched bookmark, not the cache:\n%s", out)
+	}
 }
 
 // TestMultiViewExportFetchesEachViewTagSet is the regression test for the
