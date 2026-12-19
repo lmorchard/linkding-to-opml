@@ -11,10 +11,11 @@ import (
 
 // Bookmark represents a bookmark from Linkding
 type Bookmark struct {
-	ID    int      `json:"id"`
-	URL   string   `json:"url"`
-	Title string   `json:"title"`
-	Tags  []string `json:"tags"`
+	ID     int      `json:"id"`
+	URL    string   `json:"url"`
+	Title  string   `json:"title"`
+	Tags   []string `json:"tags"`
+	Shared bool     `json:"shared"`
 }
 
 // Client wraps the go-linkding client with additional functionality
@@ -89,10 +90,11 @@ func (c *Client) FetchBookmarks(tags []string) ([]*Bookmark, error) {
 			copy(bookmarkTags, bookmark.TagNames)
 
 			internalBookmark := &Bookmark{
-				ID:    bookmark.ID,
-				URL:   bookmark.URL,
-				Title: bookmark.Title,
-				Tags:  bookmarkTags,
+				ID:     bookmark.ID,
+				URL:    bookmark.URL,
+				Title:  bookmark.Title,
+				Tags:   bookmarkTags,
+				Shared: bookmark.Shared,
 			}
 
 			// Apply tag filtering if tags are specified
@@ -207,10 +209,11 @@ func (c *Client) CreateBookmark(url, title, description string, tags []string) (
 
 	// Convert to internal format
 	return &Bookmark{
-		ID:    bookmark.ID,
-		URL:   bookmark.URL,
-		Title: bookmark.Title,
-		Tags:  bookmark.TagNames,
+		ID:     bookmark.ID,
+		URL:    bookmark.URL,
+		Title:  bookmark.Title,
+		Tags:   bookmark.TagNames,
+		Shared: bookmark.Shared,
 	}, nil
 }
 
@@ -237,10 +240,11 @@ func (c *Client) GetBookmarkByURL(url string) (*Bookmark, error) {
 
 	// Convert to internal format
 	return &Bookmark{
-		ID:    response.Bookmark.ID,
-		URL:   response.Bookmark.URL,
-		Title: response.Bookmark.Title,
-		Tags:  response.Bookmark.TagNames,
+		ID:     response.Bookmark.ID,
+		URL:    response.Bookmark.URL,
+		Title:  response.Bookmark.Title,
+		Tags:   response.Bookmark.TagNames,
+		Shared: response.Bookmark.Shared,
 	}, nil
 }
 

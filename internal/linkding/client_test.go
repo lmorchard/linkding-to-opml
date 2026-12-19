@@ -18,6 +18,7 @@ type fakeBookmark struct {
 	URL      string   `json:"url"`
 	Title    string   `json:"title"`
 	TagNames []string `json:"tag_names"`
+	Shared   bool     `json:"shared"`
 }
 
 // fakeLinkding stands in for a Linkding instance. It reproduces the paging and
@@ -252,6 +253,38 @@ func TestFetchBookmarksSendsNoQueryWhenUnfiltered(t *testing.T) {
 		if q := req.Get("q"); q != "" {
 			t.Errorf("request %d sent q=%q, want no query", i, q)
 		}
+	}
+}
+
+// TestFetchBookmarksCarriesSharedFlag ensures the Linkding `shared` field
+// survives conversion to the internal Bookmark, since a published OPML view
+// (blogroll) filters on it and a dropped field would silently leak private
+// bookmarks onto a public page.
+func TestFetchBookmarksCarriesSharedFlag(t *testing.T) {
+	fake := &fakeLinkding{bookmarks: []fakeBookmark{
+		{ID: 1, URL: "https://public.example/", Title: "Public", TagNames: []string{"feeds"}, Shared: true},
+		{ID: 2, URL: "https://private.example/", Title: "Private", TagNames: []string{"feeds"}, Shared: false},
+	}}
+	server := fake.start(t)
+	client := newTestClient(t, server)
+
+	got, err := client.FetchBookmarks(nil)
+	if err != nil {
+		t.Fatalf("FetchBookmarks() returned unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("FetchBookmarks() returned %d bookmarks, want 2", len(got))
+	}
+
+	shared := make(map[string]bool, len(got))
+	for _, b := range got {
+		shared[b.URL] = b.Shared
+	}
+	if !shared["https://public.example/"] {
+		t.Error("bookmark with shared=true did not carry Shared=true")
+	}
+	if shared["https://private.example/"] {
+		t.Error("bookmark with shared=false did not carry Shared=false")
 	}
 }
 

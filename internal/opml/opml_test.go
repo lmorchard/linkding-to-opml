@@ -2,6 +2,9 @@ package opml
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"linkding-to-opml/internal/feeds"
@@ -103,5 +106,90 @@ func TestGenerateOPMLSkipsUnsuccessfulResults(t *testing.T) {
 	want := []string{"https://example.com/good-feed"}
 	if urls := xmlURLs(got); len(urls) != 1 || urls[0] != want[0] {
 		t.Errorf("GenerateOPML() produced %v, want %v", urls, want)
+	}
+}
+
+// TestWriteOPMLLeavesNoTempFiles checks that a successful write leaves only the
+// destination behind, so a served directory cannot accumulate stray .tmp files.
+func TestWriteOPMLLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "feeds.opml")
+
+	doc := GenerateOPML([]*feeds.FeedDiscoveryResult{
+		result("https://example.com/", "https://example.com/feed", "Example"),
+	}, "Test")
+
+	if err := WriteOPML(doc, out); err != nil {
+		t.Fatalf("WriteOPML() returned unexpected error: %v", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "feeds.opml" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("directory contains %v, want only feeds.opml", names)
+	}
+}
+
+// TestWriteOPMLCreatesMissingDirectory covers the nested-output case used by
+// multi-view exports, where a view writes into a directory that does not exist.
+func TestWriteOPMLCreatesMissingDirectory(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "nested", "deep", "blogroll.opml")
+
+	doc := GenerateOPML([]*feeds.FeedDiscoveryResult{
+		result("https://example.com/", "https://example.com/feed", "Example"),
+	}, "Test")
+
+	if err := WriteOPML(doc, out); err != nil {
+		t.Fatalf("WriteOPML() returned unexpected error: %v", err)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Errorf("WriteOPML() did not create %s: %v", out, err)
+	}
+}
+
+// TestWriteOPMLReplacesExistingFileAtomically is the regression test for the
+// served-file case: writing over an existing OPML must leave the *new* complete
+// document, not a truncated one, and must not leave temp files behind.
+func TestWriteOPMLReplacesExistingFileAtomically(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "blogroll.opml")
+
+	old := GenerateOPML([]*feeds.FeedDiscoveryResult{
+		result("https://old.example.com/", "https://old.example.com/feed", "Old"),
+	}, "Old")
+	if err := WriteOPML(old, out); err != nil {
+		t.Fatalf("seeding WriteOPML() error: %v", err)
+	}
+
+	fresh := GenerateOPML([]*feeds.FeedDiscoveryResult{
+		result("https://new.example.com/", "https://new.example.com/feed", "New"),
+	}, "New")
+	if err := WriteOPML(fresh, out); err != nil {
+		t.Fatalf("replacing WriteOPML() error: %v", err)
+	}
+
+	content, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "new.example.com/feed") {
+		t.Error("replacement did not contain the new feed")
+	}
+	if strings.Contains(string(content), "old.example.com/feed") {
+		t.Error("replacement still contained the old feed")
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("directory has %d entries, want 1 (no leftover temp files)", len(entries))
 	}
 }

@@ -116,7 +116,13 @@ func GenerateOPML(results []*feeds.FeedDiscoveryResult, title string) *OPML {
 	return opml
 }
 
-// WriteOPML writes an OPML document to a file
+// WriteOPML writes an OPML document to a file.
+//
+// The document is staged in a temporary file in the destination directory and
+// then renamed into place. A published OPML is fetched live by a web component,
+// so a failed or partial write must never truncate a file that is currently
+// being served: a reader sees either the previous document or the complete new
+// one, never a half-written one.
 func WriteOPML(opml *OPML, filePath string) error {
 	logrus.WithField("file_path", filePath).Info("Writing OPML file")
 
@@ -128,23 +134,35 @@ func WriteOPML(opml *OPML, filePath string) error {
 		}
 	}
 
-	// Create the file
-	file, err := os.Create(filePath)
+	// Stage alongside the destination so the final rename is atomic (same
+	// filesystem) and the hidden temp file is never itself served.
+	tmp, err := os.CreateTemp(dir, ".opml-*.tmp")
 	if err != nil {
-		return fmt.Errorf("failed to create OPML file: %w", err)
+		return fmt.Errorf("failed to create temporary OPML file: %w", err)
 	}
-	defer file.Close()
+	tmpPath := tmp.Name()
+
+	// On any failure path before the rename, remove the temp file so a crash
+	// cannot leave stray partial documents behind. After a successful rename
+	// tmpPath no longer exists and Remove is a harmless no-op.
+	committed := false
+	defer func() {
+		_ = tmp.Close() // no-op once already closed below
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	// Write XML declaration
-	if _, err := file.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`); err != nil {
+	if _, err := tmp.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`); err != nil {
 		return fmt.Errorf("failed to write XML declaration: %w", err)
 	}
-	if _, err := file.WriteString("\n"); err != nil {
+	if _, err := tmp.WriteString("\n"); err != nil {
 		return fmt.Errorf("failed to write newline: %w", err)
 	}
 
 	// Create XML encoder with indentation
-	encoder := xml.NewEncoder(file)
+	encoder := xml.NewEncoder(tmp)
 	encoder.Indent("", "  ")
 
 	// Encode OPML structure
@@ -156,6 +174,17 @@ func WriteOPML(opml *OPML, filePath string) error {
 	if err := encoder.Flush(); err != nil {
 		return fmt.Errorf("failed to flush XML encoder: %w", err)
 	}
+
+	// Close before renaming so every byte has reached the filesystem.
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary OPML file: %w", err)
+	}
+
+	// Atomic replace of the destination.
+	if err := os.Rename(tmpPath, filePath); err != nil {
+		return fmt.Errorf("failed to replace OPML file: %w", err)
+	}
+	committed = true
 
 	logrus.WithFields(logrus.Fields{
 		"file_path":     filePath,
