@@ -35,8 +35,13 @@ type Config struct {
 	// Output settings
 	Output string `mapstructure:"output"`
 
+	// Multi-view export: a file describing several scoped OPML outputs to
+	// produce in one pass. When set, it supersedes Output and Tags.
+	ViewsFile string `mapstructure:"views_file"`
+
 	// Processing settings
 	Tags                []string      `mapstructure:"tags"`
+	SharedOnly          bool          `mapstructure:"shared_only"`
 	Concurrency         int           `mapstructure:"concurrency"`
 	RetryAttempts       int           `mapstructure:"retry_attempts"`
 	BookmarkDelay       time.Duration `mapstructure:"bookmark_delay"`
@@ -68,6 +73,8 @@ func LoadConfig(configFile string) (*Config, error) {
 	viper.SetDefault("linkding.url", "")
 	viper.SetDefault("linkding.token", "")
 	viper.SetDefault("tags", []string{})
+	viper.SetDefault("shared_only", false)
+	viper.SetDefault("views_file", "")
 	viper.SetDefault("save_failed_html", false)
 	viper.SetDefault("debug_output_dir", "./debug")
 	viper.SetDefault("verify_after_creation", true)

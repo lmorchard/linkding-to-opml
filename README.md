@@ -12,6 +12,8 @@ A bidirectional command-line tool for working with [Linkding](https://github.com
 - 📡 Automatically discovers RSS/Atom feeds using standard autodiscovery methods
 - 📄 Generates OPML 2.0 compatible files for feed readers
 - 💾 Intelligent caching system to avoid repeated network requests
+- 🔓 Optional `--shared-only` filter, for exports that are served publicly
+- 🗂️ Optional multi-view export: several scoped OPML files in one pass
 
 ### Import (OPML → Linkding)
 - 📥 Converts OPML feeds to HTML bookmark files
@@ -103,6 +105,11 @@ http:
 output: "feeds.opml"
 concurrency: 16
 tags: []  # Empty = all bookmarks
+shared_only: false  # true = only bookmarks marked shared in Linkding
+
+# Optional: export several scoped OPML files in one pass. When set this
+# supersedes `output` and `tags` above. See views.example.yaml.
+# views_file: "views.yaml"
 
 # Optional: Logging
 verbose: false
@@ -122,6 +129,8 @@ All configuration options can be overridden with command-line flags:
 # Optional
 --tags strings              Filter by tags (comma-separated)
 --output string             Output OPML file path (default: feeds.opml)
+--shared-only               Only export bookmarks marked shared in Linkding
+--views-file string         Multi-view config: one scoped OPML per view, one pass
 --cache string              Cache file path
 --max-age int               Cache max-age in hours (default: 720)
 --concurrency int           Number of concurrent workers (default: 16)
@@ -161,6 +170,46 @@ All configuration options can be overridden with command-line flags:
 ```bash
 ./linkding-to-opml export --concurrency 8  # Use 8 workers instead of 16
 ```
+
+#### Export only bookmarks you have marked shared
+```bash
+./linkding-to-opml export --shared-only
+```
+
+#### Export several scoped OPML files in one pass
+
+Use a views file when you want more than one OPML from the same bookmarks — for
+example a private feed list plus a public blogroll. The whole collection is
+fetched once and feeds are discovered once, then each view selects the
+bookmarks that match it:
+
+```yaml
+# views.yaml
+views:
+  - output: /out/opml/feeds.opml
+    title: Feeds exported from Linkding
+    tags: []
+    shared_only: false
+  - output: /out/opml/blogroll.opml
+    title: Blogroll
+    tags: [blogroll]
+    shared_only: true
+```
+
+```bash
+./linkding-to-opml export --views-file views.yaml
+```
+
+Each view's `tags` are ANDed (a bookmark must carry all of them) and
+case-insensitive; a leading `#` is accepted and ignored. `shared_only` restricts
+a view to bookmarks marked shared in Linkding. Because the discovery cache stores
+no record of sharing, **any shared-only view forces fresh feed discovery for the
+whole run** — so keep `shared_only: false` on views that do not need it.
+
+A view that selects no feeds is treated as an error rather than writing an empty
+OPML, so a served file is never silently blanked. Writes are atomic: each OPML is
+staged in a temporary file and renamed into place, so a reader fetching one
+mid-run sees either the previous document or the complete new one.
 
 ### Import Examples (OPML → Linkding)
 
@@ -205,6 +254,26 @@ docker run --rm \
 ```
 
 For standalone scheduled use outside an orchestrator, drive the one-shot container from host cron (e.g. `55 * * * * docker run --rm ... linkding-to-opml`).
+
+Every configuration option has an environment variable equivalent (prefix
+`LINKDING_TO_OPML_`, dots as underscores), so the single-view export can be
+configured entirely without a YAML file:
+
+```bash
+docker run --rm \
+  -e LINKDING_URL=http://linkding:9090 \
+  -e LINKDING_TOKEN=... \
+  -e LINKDING_TO_OPML_TAGS=blogroll \
+  -e LINKDING_TO_OPML_SHARED_ONLY=true \
+  -e LINKDING_TO_OPML_OUTPUT=/out/blogroll.opml \
+  -v /path/to/data:/data \
+  -v /path/to/out:/out \
+  linkding-to-opml
+```
+
+For several views in one run, mount a views file and point at it with
+`LINKDING_TO_OPML_VIEWS_FILE=/config/views.yaml`. When that variable is set the
+views file supersedes `OUTPUT` and `TAGS`.
 
 ## License
 

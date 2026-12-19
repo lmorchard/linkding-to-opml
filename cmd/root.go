@@ -36,6 +36,12 @@ Examples:
   # Enable verbose logging
   linkding-to-opml export --verbose
 
+  # Export a blogroll from bookmarks tagged "blogroll" that are shared
+  linkding-to-opml export --tags blogroll --shared-only --output blogroll.opml
+
+  # Export several scoped OPML files in one pass (one fetch, one discovery)
+  linkding-to-opml export --views-file views.yaml
+
 Configuration:
   Create a linkding-to-opml.yaml file in your current directory with:
   

@@ -1,0 +1,37 @@
+# Example multi-view configuration for `linkding-to-opml export --views-file`.
+#
+# A "view" is one OPML file: a tag-selected slice of your Linkding bookmarks.
+# Every view is produced from a single fetch and a single feed-discovery pass,
+# so exporting several views costs about the same as exporting one.
+#
+# Run with:
+#   linkding-to-opml export --views-file views.yaml
+#
+# Selecting a view is a pure filter, so two views may share tags freely.
+
+views:
+  # A private, ungated list. Kept exactly as the single-output export behaves,
+  # including its use of the discovery cache. This is the shape a feed reader
+  # or aggregator (e.g. feedspool) consumes.
+  - output: /out/opml/feeds.opml
+    title: Feeds exported from Linkding
+    tags: []            # empty = every fetched bookmark is eligible
+    shared_only: false
+
+  # A published view: only bookmarks you have marked shared in Linkding, so
+  # nothing private reaches a page served to visitors.
+  - output: /out/opml/blogroll.opml
+    title: Blogroll
+    tags:
+      - blogroll
+    shared_only: true
+
+  # Further slices are one more entry. A shared-only view anywhere in the file
+  # forces fresh feed discovery for the whole run, so prefer `shared_only: false`
+  # for slices that do not need it.
+  - output: /out/opml/podcasts.opml
+    title: Podcasts
+    tags:
+      - blogroll
+      - podcasts
+    shared_only: true

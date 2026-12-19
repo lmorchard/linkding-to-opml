@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"linkding-to-opml/internal/cache"
 	"linkding-to-opml/internal/config"
 	"linkding-to-opml/internal/feeds"
 	"linkding-to-opml/internal/linkding"
 	"linkding-to-opml/internal/opml"
+	"linkding-to-opml/internal/views"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -36,7 +38,13 @@ Examples:
   linkding-to-opml export --output my-feeds.opml
 
   # Use custom configuration file
-  linkding-to-opml export --config /path/to/config.yaml`,
+  linkding-to-opml export --config /path/to/config.yaml
+
+  # Export only bookmarks marked shared in Linkding
+  linkding-to-opml export --shared-only
+
+  # Export several scoped OPML files in one pass (one fetch, one discovery)
+  linkding-to-opml export --views-file views.yaml`,
 	RunE: runExport,
 }
 
@@ -55,6 +63,8 @@ func init() {
 	exportCmd.Flags().IntP("concurrency", "c", 0, "Number of concurrent workers (default: 16)")
 	exportCmd.Flags().Bool("save-failed-html", false, "Save HTML content of failed feed discoveries for debugging")
 	exportCmd.Flags().String("debug-output-dir", "", "Directory to save debug output (default: ./debug)")
+	exportCmd.Flags().Bool("shared-only", false, "Only export bookmarks marked shared in Linkding")
+	exportCmd.Flags().String("views-file", "", "Multi-view config file: export one scoped OPML per view in a single pass")
 
 	// Bind flags to viper
 	_ = viper.BindPFlag("tags", exportCmd.Flags().Lookup("tags"))
@@ -67,6 +77,8 @@ func init() {
 	_ = viper.BindPFlag("concurrency", exportCmd.Flags().Lookup("concurrency"))
 	_ = viper.BindPFlag("save_failed_html", exportCmd.Flags().Lookup("save-failed-html"))
 	_ = viper.BindPFlag("debug_output_dir", exportCmd.Flags().Lookup("debug-output-dir"))
+	_ = viper.BindPFlag("shared_only", exportCmd.Flags().Lookup("shared-only"))
+	_ = viper.BindPFlag("views_file", exportCmd.Flags().Lookup("views-file"))
 }
 
 func runExport(cmd *cobra.Command, args []string) error {
@@ -87,41 +99,48 @@ func runExport(cmd *cobra.Command, args []string) error {
 
 	logrus.Info("Starting linkding-to-opml export process")
 
-	// Step 1: Initialize cache
+	// A views file selects the multi-view path; without one the original
+	// single-output behaviour is unchanged.
+	if strings.TrimSpace(cfg.ViewsFile) != "" {
+		return runMultiViewExport(cfg)
+	}
+
+	return runSingleViewExport(cfg)
+}
+
+// loadCache opens the persistent discovery cache described by the config.
+func loadCache(cfg *config.Config) (*cache.Cache, error) {
 	logrus.Debug("Initializing cache")
-	cache := cache.NewCache(cfg.Cache.FilePath)
-	if err := cache.LoadCache(); err != nil {
-		return fmt.Errorf("failed to load cache: %w", err)
+	c := cache.NewCache(cfg.Cache.FilePath)
+	if err := c.LoadCache(); err != nil {
+		return nil, fmt.Errorf("failed to load cache: %w", err)
 	}
+	return c, nil
+}
 
-	// Step 2: Create Linkding API client
+// fetchBookmarks opens a Linkding client and fetches the bookmarks matching
+// tags. An empty tag list fetches the whole collection.
+func fetchBookmarks(cfg *config.Config, tags []string) ([]*linkding.Bookmark, error) {
 	logrus.Debug("Creating Linkding API client")
-	linkdingClient, err := linkding.NewClient(cfg.Linkding.Token, cfg.Linkding.URL, cfg.Linkding.Timeout)
+	client, err := linkding.NewClient(cfg.Linkding.Token, cfg.Linkding.URL, cfg.Linkding.Timeout)
 	if err != nil {
-		return fmt.Errorf("failed to create Linkding client: %w", err)
+		return nil, fmt.Errorf("failed to create Linkding client: %w", err)
 	}
 
-	// Step 3: Fetch bookmarks from Linkding
 	logrus.Info("Fetching bookmarks from Linkding API")
-	bookmarks, err := linkdingClient.FetchBookmarks(cfg.Tags)
+	bookmarks, err := client.FetchBookmarks(tags)
 	if err != nil {
-		return fmt.Errorf("failed to fetch bookmarks: %w", err)
+		return nil, fmt.Errorf("failed to fetch bookmarks: %w", err)
 	}
+	return bookmarks, nil
+}
 
-	if len(bookmarks) == 0 {
-		logrus.Warn("No bookmarks found matching the specified criteria")
-		if !cfg.Quiet {
-			fmt.Println("No bookmarks found. Nothing to export.")
-		}
-		return nil
-	}
-
-	// Step 4: Process bookmarks with concurrent feed discovery
-	logrus.WithField("bookmark_count", len(bookmarks)).Info("Starting feed discovery")
-
-	processingConfig := feeds.ProcessingConfig{
+// processingConfigFor builds the feed-discovery settings for a run. maxAge
+// overrides the configured cache max-age; passing 0 forces fresh discovery.
+func processingConfigFor(cfg *config.Config, maxAge int) feeds.ProcessingConfig {
+	return feeds.ProcessingConfig{
 		Concurrency: cfg.Concurrency,
-		MaxAge:      cfg.Cache.MaxAge,
+		MaxAge:      maxAge,
 		UserAgent:   cfg.HTTP.UserAgent,
 		HTTPConfig: feeds.HTTPConfig{
 			Timeout:      cfg.HTTP.Timeout,
@@ -132,8 +151,50 @@ func runExport(cmd *cobra.Command, args []string) error {
 		SaveFailedHTML: cfg.SaveFailedHTML,
 		DebugOutputDir: cfg.DebugOutputDir,
 	}
+}
 
-	results, stats := feeds.ProcessBookmarks(bookmarks, cache, processingConfig)
+// filterSharedBookmarks keeps only bookmarks marked shared in Linkding. This is
+// the gate a published export relies on so private reading never reaches an
+// OPML file that is served publicly.
+func filterSharedBookmarks(bookmarks []*linkding.Bookmark) []*linkding.Bookmark {
+	filtered := make([]*linkding.Bookmark, 0, len(bookmarks))
+	for _, b := range bookmarks {
+		if b != nil && b.Shared {
+			filtered = append(filtered, b)
+		}
+	}
+	return filtered
+}
+
+// runSingleViewExport is the original export path: one OPML file from one tag
+// selection. It keeps the configured cache behaviour untouched so a private
+// export (feeds.opml) is unaffected by multi-view additions.
+func runSingleViewExport(cfg *config.Config) error {
+	c, err := loadCache(cfg)
+	if err != nil {
+		return err
+	}
+
+	bookmarks, err := fetchBookmarks(cfg, cfg.Tags)
+	if err != nil {
+		return err
+	}
+
+	if cfg.SharedOnly {
+		bookmarks = filterSharedBookmarks(bookmarks)
+		logrus.WithField("shared_count", len(bookmarks)).Info("Filtered to shared bookmarks")
+	}
+
+	if len(bookmarks) == 0 {
+		logrus.Warn("No bookmarks found matching the specified criteria")
+		if !cfg.Quiet {
+			fmt.Println("No bookmarks found. Nothing to export.")
+		}
+		return nil
+	}
+
+	logrus.WithField("bookmark_count", len(bookmarks)).Info("Starting feed discovery")
+	results, stats := feeds.ProcessBookmarks(bookmarks, c, processingConfigFor(cfg, cfg.Cache.MaxAge))
 
 	if len(results) == 0 {
 		logrus.Warn("No feeds discovered from bookmarks")
@@ -143,26 +204,114 @@ func runExport(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Step 5: Generate OPML
 	logrus.WithField("feed_count", len(results)).Info("Generating OPML document")
 	opmlDoc := opml.GenerateOPML(results, "Feeds exported from Linkding")
 
-	// Step 6: Validate OPML
 	if err := opml.ValidateOPML(opmlDoc); err != nil {
 		return fmt.Errorf("generated OPML is invalid: %w", err)
 	}
 
-	// Step 7: Write OPML file
 	logrus.WithField("output_file", cfg.Output).Info("Writing OPML file")
 	if err := opml.WriteOPML(opmlDoc, cfg.Output); err != nil {
 		return fmt.Errorf("failed to write OPML file: %w", err)
 	}
 
-	// Step 8: Display summary statistics
 	if !cfg.Quiet {
-		summary := stats.FormatProcessingSummary(false)
-		fmt.Println(summary)
+		fmt.Println(stats.FormatProcessingSummary(false))
 		fmt.Printf("OPML file written to: %s\n", cfg.Output)
+	}
+
+	logrus.Info("Export process completed successfully")
+	return nil
+}
+
+// runMultiViewExport produces one scoped OPML file per configured view from a
+// single fetch and a single discovery pass. Selecting each view is then a pure
+// filter over the already-discovered results, so N views cost about one
+// discovery pass rather than N.
+func runMultiViewExport(cfg *config.Config) error {
+	vf, err := views.LoadViewsFile(cfg.ViewsFile)
+	if err != nil {
+		return err
+	}
+
+	c, err := loadCache(cfg)
+	if err != nil {
+		return err
+	}
+
+	// One fetch covers every view: query the union of their tags, unless a view
+	// has no tags, in which case the whole collection is needed.
+	fetchTags := vf.UnionTags()
+	if vf.RequiresAllBookmarks() {
+		fetchTags = nil
+	}
+	logrus.WithField("fetch_tags", fetchTags).Info("Fetching bookmarks for multi-view export")
+
+	bookmarks, err := fetchBookmarks(cfg, fetchTags)
+	if err != nil {
+		return err
+	}
+
+	if len(bookmarks) == 0 {
+		logrus.Warn("No bookmarks found matching the specified criteria")
+		if !cfg.Quiet {
+			fmt.Println("No bookmarks found. Nothing to export.")
+		}
+		return nil
+	}
+
+	// A shared-only view cannot trust cached discovery: the cache records a
+	// feed URL and title keyed by bookmark URL and knows nothing about sharing,
+	// so a cached entry for an unshared bookmark could be published. Force fresh
+	// discovery for the whole run. The single-view path never takes this branch,
+	// so a private export keeps its cache.
+	maxAge := cfg.Cache.MaxAge
+	if vf.NeedsFreshDiscovery() {
+		logrus.Info("A view is shared-only; bypassing the discovery cache to avoid reusing unshared discoveries")
+		maxAge = 0
+	}
+
+	logrus.WithField("bookmark_count", len(bookmarks)).Info("Starting feed discovery")
+	results, stats := feeds.ProcessBookmarks(bookmarks, c, processingConfigFor(cfg, maxAge))
+
+	index := views.NewBookmarkIndex(bookmarks)
+
+	for i := range vf.Views {
+		view := &vf.Views[i]
+
+		selected := view.Select(results, index)
+		if len(selected) == 0 {
+			// Fail closed: writing an empty OPML over a previously good one
+			// would silently blank a served file, so a view that selects
+			// nothing aborts the whole export.
+			return fmt.Errorf("view %q (%s) selected no feeds; refusing to write an empty OPML", view.Title, view.Output)
+		}
+
+		doc := opml.GenerateOPML(selected, view.Title)
+		if err := opml.ValidateOPML(doc); err != nil {
+			return fmt.Errorf("view %q produced an invalid OPML: %w", view.Title, err)
+		}
+
+		logrus.WithFields(logrus.Fields{
+			"view":          view.Title,
+			"output_file":   view.Output,
+			"outline_count": len(doc.Body.Outlines),
+			"shared_only":   view.SharedOnly,
+		}).Info("Writing OPML file")
+
+		if err := opml.WriteOPML(doc, view.Output); err != nil {
+			return fmt.Errorf("failed to write view %q (%s): %w", view.Title, view.Output, err)
+		}
+
+		if !cfg.Quiet {
+			fmt.Printf("Wrote %s (%d feeds)\n", view.Output, len(doc.Body.Outlines))
+		}
+	}
+
+	if !cfg.Quiet {
+		fmt.Println(stats.FormatProcessingSummary(false))
+		fmt.Printf("Wrote %d OPML view(s)\n", len(vf.Views))
 	}
 
 	logrus.Info("Export process completed successfully")

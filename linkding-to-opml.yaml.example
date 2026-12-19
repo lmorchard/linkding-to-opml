@@ -41,6 +41,14 @@ tags:
   - "rss"
   - "feeds"
 
+# Only export bookmarks marked shared in Linkding (optional, default: false).
+# Use for any export that will be served publicly.
+shared_only: false
+
+# Multi-view export: produce several scoped OPML files in one pass (optional).
+# When set this supersedes `output` and `tags` above. See views.example.yaml.
+# views_file: "views.yaml"
+
 # Number of concurrent workers for feed discovery (optional, default: 16)
 concurrency: 16
 
