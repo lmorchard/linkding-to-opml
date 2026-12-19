@@ -131,30 +131,53 @@ func TestNormalizeTags(t *testing.T) {
 	}
 }
 
-func TestUnionTagsAndRequiresAll(t *testing.T) {
+func TestTagSetsArePerViewAndDeduped(t *testing.T) {
+	vf := &ViewsFile{Views: []View{
+		{Output: "/a", Title: "A", Tags: []string{"feeds:subscriptions", "blogroll"}},
+		{Output: "/b", Title: "B", Tags: []string{"feeds:subscriptions", "podcasts"}},
+		// Same set as view A, written in a different order and case. It must
+		// share A's fetch rather than issuing a second identical query.
+		{Output: "/c", Title: "C", Tags: []string{"BlogRoll", "FEEDS:SUBSCRIPTIONS"}},
+		// Unbounded: needs the whole collection, not a tag query.
+		{Output: "/d", Title: "D"},
+	}}
+
+	if !vf.RequiresAllBookmarks() {
+		t.Error("RequiresAllBookmarks() = false, want true when a view has no tags")
+	}
+
+	got := vf.TagSets()
+	if len(got) != 2 {
+		t.Fatalf("TagSets() returned %d sets (%v), want 2", len(got), got)
+	}
+	if got[0][0] != "feeds:subscriptions" || got[0][1] != "blogroll" {
+		t.Errorf("TagSets()[0] = %v, want the first view's set", got[0])
+	}
+	if got[1][0] != "feeds:subscriptions" || got[1][1] != "podcasts" {
+		t.Errorf("TagSets()[1] = %v, want the second view's set", got[1])
+	}
+}
+
+func TestTagSetsOmitsUnboundedViews(t *testing.T) {
+	vf := &ViewsFile{Views: []View{
+		{Output: "/a", Title: "A"},
+		{Output: "/b", Title: "B", Tags: []string{"blogroll"}},
+	}}
+
+	got := vf.TagSets()
+	if len(got) != 1 || got[0][0] != "blogroll" {
+		t.Errorf("TagSets() = %v, want just the tag-bounded view's set", got)
+	}
+}
+
+func TestRequiresAllBookmarksFalseWhenAllBounded(t *testing.T) {
 	vf := &ViewsFile{Views: []View{
 		{Output: "/a", Title: "A", Tags: []string{"blogroll"}},
-		{Output: "/b", Title: "B", Tags: []string{"blogroll", "tech"}},
+		{Output: "/b", Title: "B", Tags: []string{"tech"}},
 	}}
 
 	if vf.RequiresAllBookmarks() {
 		t.Error("RequiresAllBookmarks() = true, want false when every view is tag-bounded")
-	}
-
-	got := vf.UnionTags()
-	want := []string{"blogroll", "tech"}
-	if len(got) != len(want) {
-		t.Fatalf("UnionTags() = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("UnionTags()[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-
-	vf.Views = append(vf.Views, View{Output: "/c", Title: "C"})
-	if !vf.RequiresAllBookmarks() {
-		t.Error("RequiresAllBookmarks() = false, want true when a view has no tags")
 	}
 }
 

@@ -10,6 +10,7 @@ package views
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"linkding-to-opml/internal/feeds"
@@ -147,26 +148,47 @@ func (vf *ViewsFile) RequiresAllBookmarks() bool {
 	return false
 }
 
-// UnionTags returns every distinct tag across all views, preserving first-seen
-// order. Callers use it as the fetch filter when every view is tag-bounded, so
-// one query covers them all. It is not meaningful when RequiresAllBookmarks is
-// true.
-func (vf *ViewsFile) UnionTags() []string {
-	var out []string
+// TagSets returns each distinct view tag-set exactly once, in first-seen order.
+//
+// Callers fetch once per tag-set and merge, because each view is its own
+// intersection and Linkding ANDs a multi-token query — so a single query over
+// every view's tags would return only bookmarks carrying *all* of them.
+//
+// Sets are compared case-insensitively and without regard to order, since
+// `#a #b` and `#b #a` are the same Linkding query. Views with no tags are
+// omitted: an unbounded view needs the whole collection, which is a separate
+// fetch (see RequiresAllBookmarks).
+func (vf *ViewsFile) TagSets() [][]string {
+	var out [][]string
 	seen := make(map[string]bool)
 
 	for _, view := range vf.Views {
-		for _, tag := range view.Tags {
-			key := strings.ToLower(tag)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, tag)
+		if len(view.Tags) == 0 {
+			continue
 		}
+
+		key := canonicalTagKey(view.Tags)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		out = append(out, view.Tags)
 	}
 
 	return out
+}
+
+// canonicalTagKey renders a tag set to an order-independent, case-folded key so
+// two views that ask for the same thing share one fetch.
+func canonicalTagKey(tags []string) string {
+	folded := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		folded = append(folded, strings.ToLower(strings.TrimSpace(tag)))
+	}
+	sort.Strings(folded)
+
+	return strings.Join(folded, "\x00")
 }
 
 // NeedsFreshDiscovery reports whether any view restricts to shared bookmarks.

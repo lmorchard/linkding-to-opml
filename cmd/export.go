@@ -240,17 +240,44 @@ func runMultiViewExport(cfg *config.Config) error {
 		return err
 	}
 
-	// One fetch covers every view: query the union of their tags, unless a view
-	// has no tags, in which case the whole collection is needed.
-	fetchTags := vf.UnionTags()
-	if vf.RequiresAllBookmarks() {
-		fetchTags = nil
-	}
-	logrus.WithField("fetch_tags", fetchTags).Info("Fetching bookmarks for multi-view export")
+	// Fetch the bookmarks each view needs, then discover feeds once for all of
+	// them.
+	//
+	// A view's `tags` are its own intersection, and Linkding ANDs a multi-token
+	// tag query. So one query over the union of every view's tags would return
+	// only the bookmarks carrying *all* of them — for two views with different
+	// tag sets, usually none. Each distinct tag-set therefore gets its own
+	// paged fetch, and the results are merged. This is N cheap read-only API
+	// walks, not N discovery passes.
+	var bookmarks []*linkding.Bookmark
 
-	bookmarks, err := fetchBookmarks(cfg, fetchTags)
-	if err != nil {
-		return err
+	if vf.RequiresAllBookmarks() {
+		// A view with no tags needs the whole collection, which subsumes every
+		// other view's tag-set.
+		logrus.Info("A view has no tag filter; fetching the whole bookmark collection")
+		all, err := fetchBookmarks(cfg, nil)
+		if err != nil {
+			return err
+		}
+		bookmarks = all
+	} else {
+		tagSets := vf.TagSets()
+		logrus.WithField("tag_set_count", len(tagSets)).Info("Fetching bookmarks per view tag-set")
+
+		seenURLs := make(map[string]bool)
+		for _, tags := range tagSets {
+			found, err := fetchBookmarks(cfg, tags)
+			if err != nil {
+				return err
+			}
+			for _, b := range found {
+				if b == nil || seenURLs[b.URL] {
+					continue
+				}
+				seenURLs[b.URL] = true
+				bookmarks = append(bookmarks, b)
+			}
+		}
 	}
 
 	if len(bookmarks) == 0 {
