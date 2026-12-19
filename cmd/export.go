@@ -288,16 +288,20 @@ func runMultiViewExport(cfg *config.Config) error {
 		return nil
 	}
 
-	// A shared-only view cannot trust cached discovery: the cache records a
-	// feed URL and title keyed by bookmark URL and knows nothing about sharing,
-	// so a cached entry for an unshared bookmark could be published. Force fresh
-	// discovery for the whole run. The single-view path never takes this branch,
-	// so a private export keeps its cache.
+	// The whole run honours the ordinary cache age, even when a view is
+	// shared-only. What keeps an unshared bookmark out of a published view is
+	// View.Select, which tests the *freshly fetched* bookmark's shared flag --
+	// the cache stores only a feed URL and title keyed by bookmark URL and never
+	// decides membership. A cached discovery for an unshared bookmark is
+	// therefore unreachable from a shared-only view: the bookmark is fetched
+	// again whether the discovery was cached or not, and fails the gate. This is
+	// also exactly how the single-view --shared-only path already behaves
+	// (filterSharedBookmarks, cache untouched), so both paths agree.
+	//
+	// Forcing maxAge=0 here (as an earlier version did whenever any view was
+	// shared-only) re-discovered every URL on every run for no safety gain, and
+	// defeated the point of exporting several views in one pass.
 	maxAge := cfg.Cache.MaxAge
-	if vf.NeedsFreshDiscovery() {
-		logrus.Info("A view is shared-only; bypassing the discovery cache to avoid reusing unshared discoveries")
-		maxAge = 0
-	}
 
 	logrus.WithField("bookmark_count", len(bookmarks)).Info("Starting feed discovery")
 	results, stats := feeds.ProcessBookmarks(bookmarks, c, processingConfigFor(cfg, maxAge))

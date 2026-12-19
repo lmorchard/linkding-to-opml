@@ -191,22 +191,6 @@ func canonicalTagKey(tags []string) string {
 	return strings.Join(folded, "\x00")
 }
 
-// NeedsFreshDiscovery reports whether any view restricts to shared bookmarks.
-//
-// The discovery cache stores a feed URL and title keyed by bookmark URL, and
-// nothing about sharing. Serving a cached entry for an unshared bookmark into a
-// shared-only view would therefore publish a feed that was never shared, so a
-// run containing such a view must not trust cached results and should force
-// fresh discovery.
-func (vf *ViewsFile) NeedsFreshDiscovery() bool {
-	for _, view := range vf.Views {
-		if view.SharedOnly {
-			return true
-		}
-	}
-	return false
-}
-
 // BookmarkIndex maps bookmark URL to bookmark, so each view can select its
 // bookmarks without rescanning the full list per result.
 type BookmarkIndex map[string]*linkding.Bookmark

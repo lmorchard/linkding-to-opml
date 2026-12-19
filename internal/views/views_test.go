@@ -181,15 +181,6 @@ func TestRequiresAllBookmarksFalseWhenAllBounded(t *testing.T) {
 	}
 }
 
-func TestNeedsFreshDiscovery(t *testing.T) {
-	if (&ViewsFile{Views: []View{{Output: "/a", Title: "A", Tags: []string{"x"}}}}).NeedsFreshDiscovery() {
-		t.Error("NeedsFreshDiscovery() = true, want false with no shared-only view")
-	}
-	if !(&ViewsFile{Views: []View{{Output: "/a", Title: "A", Tags: []string{"x"}, SharedOnly: true}}}).NeedsFreshDiscovery() {
-		t.Error("NeedsFreshDiscovery() = false, want true when a view is shared-only")
-	}
-}
-
 func okResult(bookmarkURL, feedURL string) *feeds.FeedDiscoveryResult {
 	return &feeds.FeedDiscoveryResult{URL: bookmarkURL, FeedURL: feedURL, FeedTitle: "Title"}
 }
