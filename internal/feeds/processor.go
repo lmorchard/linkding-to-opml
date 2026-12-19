@@ -22,7 +22,17 @@ type ProcessingConfig struct {
 	DebugOutputDir string
 }
 
-// ProcessingStats holds statistics about the processing operation
+// ProcessingStats holds statistics about the processing operation.
+//
+// The discovery counters are written by the concurrent worker goroutines as
+// well as by the single collector goroutine, so every mutation goes through a
+// method that holds mu. Plain `stats.Field++` from a worker races with the
+// other workers doing the same, which `go test -race` reports (and which can
+// lose increments outright in a release build).
+//
+// The final reads in ProcessBookmarks need no lock: they happen after the
+// collector has drained resultChan, which happens-after every worker has
+// returned, so there is a happens-before edge from all writers to those reads.
 type ProcessingStats struct {
 	TotalBookmarks    int
 	CacheHits         int
@@ -30,7 +40,14 @@ type ProcessingStats struct {
 	SuccessfulFeeds   int
 	FailedDiscoveries int
 	ProcessingTime    time.Duration
+
+	mu sync.Mutex
 }
+
+func (s *ProcessingStats) incCacheHits()         { s.mu.Lock(); s.CacheHits++; s.mu.Unlock() }
+func (s *ProcessingStats) incNewDiscoveries()    { s.mu.Lock(); s.NewDiscoveries++; s.mu.Unlock() }
+func (s *ProcessingStats) incSuccessfulFeeds()   { s.mu.Lock(); s.SuccessfulFeeds++; s.mu.Unlock() }
+func (s *ProcessingStats) incFailedDiscoveries() { s.mu.Lock(); s.FailedDiscoveries++; s.mu.Unlock() }
 
 // ProcessBookmarks processes bookmarks concurrently to discover feeds
 func ProcessBookmarks(bookmarks []*linkding.Bookmark, cache *cache.Cache, config ProcessingConfig) ([]*FeedDiscoveryResult, *ProcessingStats) {
@@ -98,9 +115,9 @@ func ProcessBookmarks(bookmarks []*linkding.Bookmark, cache *cache.Cache, config
 
 		if result.IsSuccessful() {
 			successful = append(successful, result)
-			stats.SuccessfulFeeds++
+			stats.incSuccessfulFeeds()
 		} else {
-			stats.FailedDiscoveries++
+			stats.incFailedDiscoveries()
 		}
 	}
 
@@ -147,7 +164,7 @@ func processBookmark(bookmark *linkding.Bookmark, cache *cache.Cache, httpClient
 ) *FeedDiscoveryResult {
 	// Check cache first
 	if cachedEntry := cache.Get(bookmark.URL, config.MaxAge); cachedEntry != nil {
-		stats.CacheHits++
+		stats.incCacheHits()
 
 		logrus.WithFields(logrus.Fields{
 			"url": bookmark.URL,
@@ -169,7 +186,7 @@ func processBookmark(bookmark *linkding.Bookmark, cache *cache.Cache, httpClient
 	}
 
 	// Perform new discovery
-	stats.NewDiscoveries++
+	stats.incNewDiscoveries()
 
 	logrus.WithField("url", bookmark.URL).Debug("Performing new feed discovery")
 
