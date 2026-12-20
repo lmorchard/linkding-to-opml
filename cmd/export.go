@@ -3,10 +3,12 @@ package cmd
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"linkding-to-opml/internal/cache"
 	"linkding-to-opml/internal/config"
 	"linkding-to-opml/internal/feeds"
+	"linkding-to-opml/internal/feedspool"
 	"linkding-to-opml/internal/linkding"
 	"linkding-to-opml/internal/opml"
 	"linkding-to-opml/internal/views"
@@ -65,6 +67,7 @@ func init() {
 	exportCmd.Flags().String("debug-output-dir", "", "Directory to save debug output (default: ./debug)")
 	exportCmd.Flags().Bool("shared-only", false, "Only export bookmarks marked shared in Linkding")
 	exportCmd.Flags().String("views-file", "", "Multi-view config file: export one scoped OPML per view in a single pass")
+	exportCmd.Flags().String("feedspool-metadata", "", "Optional feedspool freshness sidecar (feeds.json); adds sort hints to each outline. Absent or stale data is ignored.")
 
 	// Bind flags to viper
 	_ = viper.BindPFlag("tags", exportCmd.Flags().Lookup("tags"))
@@ -79,6 +82,7 @@ func init() {
 	_ = viper.BindPFlag("debug_output_dir", exportCmd.Flags().Lookup("debug-output-dir"))
 	_ = viper.BindPFlag("shared_only", exportCmd.Flags().Lookup("shared-only"))
 	_ = viper.BindPFlag("views_file", exportCmd.Flags().Lookup("views-file"))
+	_ = viper.BindPFlag("feedspool_metadata", exportCmd.Flags().Lookup("feedspool-metadata"))
 }
 
 func runExport(cmd *cobra.Command, args []string) error {
@@ -166,6 +170,72 @@ func filterSharedBookmarks(bookmarks []*linkding.Bookmark) []*linkding.Bookmark 
 	return filtered
 }
 
+// loadFeedspoolFreshness reads the optional sidecar described by the config.
+//
+// It returns a nil lookup when the integration is off. When it is on but the
+// sidecar cannot be read, parsed, or is an unsupported version, it warns and
+// returns a nil lookup rather than an error: a sort hint is not worth failing
+// a publish over, and the OPML is still complete and correct without it.
+func loadFeedspoolFreshness(cfg *config.Config) func(string) (opml.FeedFreshness, bool) {
+	path := strings.TrimSpace(cfg.FeedspoolMetadata)
+	if path == "" {
+		return nil
+	}
+
+	doc, err := feedspool.Load(path)
+	if err != nil {
+		logrus.WithError(err).Warn("Ignoring feedspool metadata; exporting without freshness hints")
+		return nil
+	}
+
+	if age, ok := doc.Age(time.Now()); ok {
+		logrus.WithFields(logrus.Fields{
+			"path":         path,
+			"feed_count":   doc.FeedCount,
+			"generated_at": doc.GeneratedAt,
+			"age":          age.Round(time.Minute).String(),
+		}).Info("Loaded feedspool metadata")
+	}
+
+	return func(feedURL string) (opml.FeedFreshness, bool) {
+		entry, ok := doc.Lookup(feedURL)
+		if !ok {
+			return opml.FeedFreshness{}, false
+		}
+		// errorCount is a pointer so that "zero errors" is written out as an
+		// explicit 0 rather than omitted. Absent means never observed, which is
+		// a different thing from healthy.
+		errCount := entry.ErrorCount
+		return opml.FeedFreshness{
+			LastPost:   entry.LastPost,
+			LastFetch:  entry.LastFetch,
+			ErrorCount: &errCount,
+		}, ok
+	}
+}
+
+// annotateFreshness merges freshness into a generated document, logging how
+// much of it actually resolved. A low ratio is the signal that the sidecar and
+// the Linkding set have drifted apart, which is otherwise invisible: the export
+// simply produces a document with fewer hints.
+func annotateFreshness(doc *opml.OPML, lookup func(string) (opml.FeedFreshness, bool), label string) {
+	if lookup == nil {
+		return
+	}
+	annotated := doc.ApplyFreshness(lookup)
+	total := len(doc.Body.Outlines)
+	if annotated == 0 {
+		logrus.WithField("view", label).
+			Warn("No outline matched the feedspool metadata; nothing annotated")
+		return
+	}
+	logrus.WithFields(logrus.Fields{
+		"view":      label,
+		"annotated": annotated,
+		"outlines":  total,
+	}).Info("Applied feedspool freshness hints")
+}
+
 // runSingleViewExport is the original export path: one OPML file from one tag
 // selection. It keeps the configured cache behaviour untouched so a private
 // export (feeds.opml) is unaffected by multi-view additions.
@@ -206,6 +276,7 @@ func runSingleViewExport(cfg *config.Config) error {
 
 	logrus.WithField("feed_count", len(results)).Info("Generating OPML document")
 	opmlDoc := opml.GenerateOPML(results, "Feeds exported from Linkding")
+	annotateFreshness(opmlDoc, loadFeedspoolFreshness(cfg), "feeds.opml")
 
 	if err := opml.ValidateOPML(opmlDoc); err != nil {
 		return fmt.Errorf("generated OPML is invalid: %w", err)
@@ -308,6 +379,10 @@ func runMultiViewExport(cfg *config.Config) error {
 
 	index := views.NewBookmarkIndex(bookmarks)
 
+	// Loaded once and reused across views: the sidecar is a whole-spool
+	// superset, so every view resolves against the same lookup.
+	freshness := loadFeedspoolFreshness(cfg)
+
 	for i := range vf.Views {
 		view := &vf.Views[i]
 
@@ -320,6 +395,7 @@ func runMultiViewExport(cfg *config.Config) error {
 		}
 
 		doc := opml.GenerateOPML(selected, view.Title)
+		annotateFreshness(doc, freshness, view.Output)
 		if err := opml.ValidateOPML(doc); err != nil {
 			return fmt.Errorf("view %q produced an invalid OPML: %w", view.Title, err)
 		}

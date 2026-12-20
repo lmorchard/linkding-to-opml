@@ -16,8 +16,11 @@ import (
 type OPML struct {
 	XMLName xml.Name `xml:"opml"`
 	Version string   `xml:"version,attr"`
-	Head    Head     `xml:"head"`
-	Body    Body     `xml:"body"`
+	// Declared only when freshness annotations are present, so an OPML with no
+	// feedspool data is byte-identical to one produced before the integration.
+	XmlnsFeedspool string `xml:"xmlns:feedspool,attr,omitempty"`
+	Head           Head   `xml:"head"`
+	Body           Body   `xml:"body"`
 }
 
 // Head contains metadata about the OPML document
@@ -46,6 +49,65 @@ type Outline struct {
 	HTMLURL  string    `xml:"htmlUrl,attr"`
 	Type     string    `xml:"type,attr,omitempty"`
 	Children []Outline `xml:"outline,omitempty"`
+
+	// Freshness annotations, present only when a feedspool sidecar was merged.
+	//
+	// These are namespaced rather than plain attributes because they are
+	// foreign to the OPML 2.0 spec, so a strict consumer can ignore them
+	// wholesale. The element is otherwise a spec-clean OPML file that any feed
+	// reader can import; the namespace is the marker that says "there is extra
+	// data here for whoever wants it".
+	//
+	// This is baked into the document because the consumer is a static blog:
+	// the published OPML is fetched live by a browser component that has no
+	// access to feedspool's sidecar, so the freshness has to arrive with the
+	// file. GenerateOPML therefore does not sort -- sorting by a field most
+	// consumers cannot see would make the file's own order look arbitrary.
+	LastPost   string `xml:"feedspool:lastPost,attr,omitempty"`
+	LastFetch  string `xml:"feedspool:lastFetch,attr,omitempty"`
+	ErrorCount *int   `xml:"feedspool:errorCount,attr,omitempty"`
+}
+
+// FeedFreshness is one feed's freshness, as merged from a feedspool sidecar.
+// It is a plain value type so opml does not import the feedspool loader.
+type FeedFreshness struct {
+	LastPost   string
+	LastFetch  string
+	ErrorCount *int
+}
+
+// ApplyFreshness annotates outlines from a lookup keyed by feed URL and
+// declares the namespace when it annotates anything.
+//
+// A feed absent from the lookup is left alone -- its freshness is simply
+// unknown, and absent attributes express that without inventing a value. The
+// function returns how many outlines it annotated, which is what decides
+// whether the namespace is worth declaring.
+func (o *OPML) ApplyFreshness(lookup func(feedURL string) (FeedFreshness, bool)) int {
+	if o == nil || lookup == nil {
+		return 0
+	}
+	annotated := 0
+	var walk func(outlines []Outline)
+	walk = func(outlines []Outline) {
+		for i := range outlines {
+			if outlines[i].XMLURL != "" {
+				if f, ok := lookup(outlines[i].XMLURL); ok {
+					outlines[i].LastPost = f.LastPost
+					outlines[i].LastFetch = f.LastFetch
+					outlines[i].ErrorCount = f.ErrorCount
+					annotated++
+				}
+			}
+			walk(outlines[i].Children)
+		}
+	}
+	walk(o.Body.Outlines)
+
+	if annotated > 0 {
+		o.XmlnsFeedspool = "https://feedspool.lmorchard.com/xmlns/freshness"
+	}
+	return annotated
 }
 
 // GenerateOPML creates an OPML document from feed discovery results

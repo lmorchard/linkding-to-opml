@@ -39,6 +39,11 @@ type Config struct {
 	// produce in one pass. When set, it supersedes Output and Tags.
 	ViewsFile string `mapstructure:"views_file"`
 
+	// FeedspoolMetadata is the path to an optional freshness sidecar written by
+	// feedspool's `export --format json`. Empty means the integration is off and
+	// the export behaves exactly as it did before the integration existed.
+	FeedspoolMetadata string `mapstructure:"feedspool_metadata"`
+
 	// Processing settings
 	Tags                []string      `mapstructure:"tags"`
 	SharedOnly          bool          `mapstructure:"shared_only"`
@@ -75,6 +80,7 @@ func LoadConfig(configFile string) (*Config, error) {
 	viper.SetDefault("tags", []string{})
 	viper.SetDefault("shared_only", false)
 	viper.SetDefault("views_file", "")
+	viper.SetDefault("feedspool_metadata", "")
 	viper.SetDefault("save_failed_html", false)
 	viper.SetDefault("debug_output_dir", "./debug")
 	viper.SetDefault("verify_after_creation", true)
