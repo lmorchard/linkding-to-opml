@@ -109,6 +109,41 @@ func TestGenerateOPMLSkipsUnsuccessfulResults(t *testing.T) {
 	}
 }
 
+// TestWriteOPMLMakesDestinationWorldReadable pins the file mode of a written
+// OPML. It is a published artifact — the blogroll web component fetches it from
+// a different origin — so it must be readable by the web server, which runs as a
+// different user than this exporter.
+//
+// os.CreateTemp always creates its file 0600 regardless of umask, and the
+// document is renamed into place, so the published file inherited 0600 and the
+// server answered 403. Asserting the mode directly is the point: a functional
+// test that only reads the file back as root would have passed while the file
+// was unusable over HTTP.
+func TestWriteOPMLMakesDestinationWorldReadable(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "blogroll.opml")
+
+	doc := GenerateOPML([]*feeds.FeedDiscoveryResult{
+		result("https://example.com/", "https://example.com/feed", "Example"),
+	}, "Test")
+
+	if err := WriteOPML(doc, out); err != nil {
+		t.Fatalf("WriteOPML() returned unexpected error: %v", err)
+	}
+
+	info, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Errorf("written OPML mode = %#o, want 0644 (a 0600 file is unreadable "+
+			"by a web server running as another user)", perm)
+	}
+	if perm := info.Mode().Perm(); perm&0o044 == 0 {
+		t.Errorf("written OPML mode %#o grants no group/other read bit; a "+
+			"published file served over HTTP would 403", perm)
+	}
+}
+
 // TestWriteOPMLLeavesNoTempFiles checks that a successful write leaves only the
 // destination behind, so a served directory cannot accumulate stray .tmp files.
 func TestWriteOPMLLeavesNoTempFiles(t *testing.T) {
