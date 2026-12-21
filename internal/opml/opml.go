@@ -142,6 +142,16 @@ func WriteOPML(opml *OPML, filePath string) error {
 	}
 	tmpPath := tmp.Name()
 
+	// os.CreateTemp always creates the file 0600, ignoring the umask. That is
+	// right for a private file, but this document is renamed into place and may
+	// then be served by a web server running as a different user — a published
+	// OPML is fetched live by the blogroll web component. At 0600 the server
+	// gets EACCES and answers 403, which is exactly how this shipped and broke.
+	// Widen to 0644 before the rename so the destination keeps a readable mode.
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return fmt.Errorf("failed to set OPML file mode: %w", err)
+	}
+
 	// On any failure path before the rename, remove the temp file so a crash
 	// cannot leave stray partial documents behind. After a successful rename
 	// tmpPath no longer exists and Remove is a harmless no-op.
